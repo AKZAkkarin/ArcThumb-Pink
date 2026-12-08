@@ -7,6 +7,7 @@
 #![allow(non_snake_case)]
 
 mod archive;
+pub mod assoc_icon;
 mod bitmap;
 mod com;
 mod decode;
@@ -14,7 +15,7 @@ mod ebook;
 pub mod elevation;
 mod limits;
 mod log;
-mod overlay;
+pub mod overlay;
 mod preview;
 pub mod registry;
 pub mod settings;

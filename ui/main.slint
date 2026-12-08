@@ -6,27 +6,12 @@
 //                     attribution widget below (required by the
 //                     Slint Royalty-Free License 2.0). Reached via
 //                     Help → About.
-//   * UpdateDialog  — "new version available" prompt with a
-//                     "Skip this version" checkbox. Replaces the old
-//                     three-button MessageBox.
 //   * DonationDialog — "thanks for updating" prompt with a
 //                     "Don't show again" checkbox.
-//   * Texts         — global holding the strings the Rust side shows
-//                     outside Slint (native MessageBox prompts) plus
-//                     the locale-specific support URL.
 //
-// Translations
-//
-// Every user-visible string is written in English inside `@tr("...")`.
-// `build.rs` bundles the `.po` files under `lang/<tag>/LC_MESSAGES/`
-// into the binary, and `locale.rs` picks the language at startup with
-// `slint::select_bundled_translation`. To add a language, see the
-// "Translating" section of README.md; no Rust changes are needed
-// beyond the native-name table in `locale.rs`.
-//
-// The `.pot` template in `lang/` is regenerated from this file with
-// `slint-tr-extractor` (see README.md), so keep strings in `@tr()`
-// rather than building them from fragments.
+// All user-visible strings come from the Rust side via `in` properties
+// rather than `@tr("...")`. A future refactor may switch to gettext
+// once the build toolchain is wired up.
 
 import {
     AboutSlint,
@@ -36,6 +21,7 @@ import {
     GroupBox,
     HorizontalBox,
     ScrollView,
+    Slider,
     TabWidget,
     VerticalBox,
 } from "std-widgets.slint";
@@ -49,46 +35,28 @@ export struct ExtensionEntry {
     enabled: bool,
 }
 
-// Strings the Rust side needs as plain text: titles and bodies of the
-// native MessageBox prompts (which are not Slint widgets), the label
-// for the "Automatic" entry of the language dropdown (the dropdown
-// model is assembled in Rust because the other entries come from the
-// bundled language list), and the support URL, which is translated
-// so each language lands on its own page.
-export global Texts {
-    // Title of every MessageBox this tool shows.
-    out property <string> app_title: @tr("ArcThumb");
-    out property <string> language_auto: @tr("Automatic (follow Windows)");
-
-    out property <string> regen_confirm: @tr("This will close all Explorer windows, delete the Windows thumbnail and icon caches, and restart Explorer.\n\nUse this if archive thumbnails are still missing after installing or enabling new file types, or to apply a change to the identification overlay.\n\nContinue?");
-    out property <string> regen_done: @tr("Thumbnail cache cleared and Explorer restarted.\n\nNew thumbnails will be generated as you browse.");
-    out property <string> regen_partial: @tr("Some cache files were locked and could not be deleted. Try closing other applications and run this again.");
-
-    out property <string> error_save: @tr("Failed to save settings to the registry.");
-    out property <string> error_register: @tr("Failed to update shell extension registration.");
-    out property <string> error_elevation_declined: @tr("ArcThumb is installed for all users, so changing the enabled extensions or the preview pane needs administrator rights.\n\nThose two settings were not changed.");
-
-    // Manual "check for updates", triggered from the Help menu.
-    out property <string> update_check_title: @tr("Check for updates");
-    out property <string> update_check_failed: @tr("Could not check for updates. Check your internet connection and try again.");
-    pure public function update_up_to_date(version: string) -> string {
-        return @tr("You're on the latest version (v{}).", version);
-    }
-
-    // The support page opened from Help → Support and from the
-    // post-update prompt. This is the only donation URL baked into
-    // the binary — the platform links (GitHub Sponsors, Buy Me a
-    // Coffee) live on that page, so they can change without an app
-    // rebuild. (The comment line right above a `@tr` is copied into
-    // the .pot as a note for translators.)
-    //
-    // Translators: the support page in your language, or leave as is.
-    out property <string> support_url: @tr("https://citrussoda.com/en/arcthumb/sponsor");
+// One row of the per-format style list: the two previews, the border
+// colour button and whether the colour is icon-derived ("auto").
+export struct FormatStyle {
+    name: string,
+    swatch: color,
+    // Hex text shown on the colour button, plus a contrasting text colour.
+    swatch_label: string,
+    swatch_fg: color,
+    auto: bool,
+    has_custom_icon: bool,
+    portrait: image,
+    landscape: image,
+    // The badge icon itself, shown next to the picker button.
+    icon: image,
 }
 
 // Body of one tab: a scrollable column that keeps its children at
 // their natural height and leaves any spare room below them.
 component TabPage inherits ScrollView {
+    // Never show a horizontal bar: the window is fixed to the content
+    // width, so any horizontal overflow is at most the page margin.
+    horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
     VerticalLayout {
         padding: 10px;
         spacing: 6px;
@@ -112,18 +80,74 @@ component RegenHint inherits Text {
 export component MainWindow inherits Window {
     title: root.window_title;
     icon: @image-url("../assets/icon.png");
-    preferred-width: 520px;
+    // Wide enough for one format row (52 + 84 + 112 + 228 + gaps) plus
+    // the 20px page margin on each side. Fixed, so the window no longer
+    // grows with the old wide layout.
+    preferred-width: 540px;
+    max-width: 540px;
+    min-width: 540px;
     // Sized for the tallest tab (Display). The TabWidget gives every
     // tab the same area, so switching tabs never resizes the window.
-    preferred-height: 540px;
-    min-width: 500px;
-    min-height: 300px;
+    preferred-height: 700px;
+    min-height: 320px;
 
-    // Exposed as a property (rather than written straight into
-    // `title`) so the Rust tests can read it back and check that the
-    // bundled translation actually switched.
-
-    out property <string> window_title: @tr("ArcThumb Configuration");
+    // ---- Localized labels (set from Rust at startup) -------------
+    in property <string> window_title;
+    in property <string> menu_file;
+    in property <string> menu_file_exit;
+    in property <string> menu_help;
+    in property <string> menu_help_donate;
+    in property <string> menu_help_about;
+    in property <string> tab_files;
+    in property <string> tab_thumbnail;
+    in property <string> tab_display;
+    in property <string> group_extensions;
+    in property <string> group_image_exts;
+    in property <string> group_sort;
+    in property <string> sort_natural_label;
+    in property <string> sort_alpha_label;
+    in property <string> group_cover;
+    in property <string> cover_prefer_label;
+    in property <string> cover_only_label;
+    in property <string> cover_ignore_label;
+    in property <string> group_overlay;
+    in property <string> regen_hint;
+    in property <string> group_preview;
+    in property <string> enable_preview_label;
+    in property <string> group_language;
+    in property <string> language_auto_label;
+    in property <string> language_hint;
+    in property <string> overlay_border_label;
+    in property <string> overlay_label_label;
+    in property <string> overlay_exts_caption;
+    // Colour picker release.
+    in property <string> cb_icon_badge_label;
+    in property <string> label_badge_position;
+    in property <string> pos_top_left_label;
+    in property <string> pos_top_right_label;
+    in property <string> pos_bottom_left_label;
+    in property <string> pos_bottom_right_label;
+    in property <string> pos_center_label;
+    in property <string> group_format_style;
+    in property <string> label_thickness;
+    in property <string> label_badge_size;
+    in property <string> preview_hint;
+    in property <string> preview_portrait;
+    in property <string> preview_landscape;
+    in property <string> btn_pick_icon;
+    in property <string> btn_reset_format;
+    in property <string> btn_default_icon;
+    in property <string> icon_custom;
+    in property <string> color_auto;
+    in property <string> btn_reset_color;
+    in property <string> dialog_color_title;
+    in property <string> channel_red;
+    in property <string> channel_green;
+    in property <string> channel_blue;
+    in property <string> btn_ok;
+    in property <string> btn_cancel;
+    in property <string> btn_apply;
+    in property <string> btn_regenerate;
 
     // ---- Two-way bindable state ---------------------------------
     // The per-extension toggle list. Driven from Rust via a
@@ -147,14 +171,25 @@ export component MainWindow inherits Window {
     in-out property <bool> enable_preview;
     in-out property <bool> overlay_border;
     in-out property <bool> overlay_label;
-    // Entries of the language dropdown: `Texts.language_auto` first,
-    // then every language in `locale::LANGUAGES`, each shown in its
-    // own language so it can be found from any UI language. Built on
-    // the Rust side because the list depends on which `.po` files
-    // were bundled at build time.
-    in property <[string]> language_names;
-    // UI language, as an index into `language_names`: 0 = follow
-    // Windows, otherwise `locale::LANGUAGES[index - 1]`. Mapped to
+    // Bottom-right program-icon badge.
+    in-out property <bool> icon_badge;
+    // Border width as a percentage of the shorter side (1..=8).
+    in-out property <int> border_thickness;
+    // Badge side as a percentage of the shorter side (8..=40).
+    in-out property <int> badge_scale;
+    // Badge position: 0 top-left, 1 top-right, 2 bottom-left,
+    // 3 bottom-right, 4 centre.
+    in-out property <int> badge_position_index;
+    // One row per registered archive extension.
+    in property <[FormatStyle]> format_styles;
+    // Colour dialog state. `edit_swatch` follows the three sliders.
+    in-out property <bool> color_dialog_open;
+    in-out property <int> edit_r;
+    in-out property <int> edit_g;
+    in-out property <int> edit_b;
+    property <color> edit_swatch: rgb(root.edit_r, root.edit_g, root.edit_b);
+    // UI language, as an index into the dropdown: 0 = follow Windows,
+    // 1 = English, 2 = Japanese, 3 = Simplified Chinese. Mapped to
     // `locale::LanguageChoice` on the Rust side.
     in-out property <int> language_index;
 
@@ -165,7 +200,6 @@ export component MainWindow inherits Window {
     callback regenerate_clicked();
     callback about_clicked();
     callback donate_clicked();
-    callback check_updates_clicked();
     callback exit_clicked();
     // User flipped the checkbox at row `index`. Slint forwards a
     // notification only — the Rust side mutates the underlying
@@ -175,27 +209,34 @@ export component MainWindow inherits Window {
     callback toggle_image_extension(int);
     // And for the per-extension overlay list.
     callback toggle_overlay_extension(int);
+    // User clicked the colour swatch of format `index`.
+    callback format_color_clicked(int);
+    // User wants to pick a custom icon for format `index`.
+    callback pick_icon_clicked(int);
+    // User wants to drop the custom colour and icon for format `index`.
+    callback reset_format_clicked(int);
+    // A control that affects the previews changed value.
+    callback style_preview_changed();
+    callback color_ok_clicked();
+    callback color_cancel_clicked();
+    callback color_reset_clicked();
 
     MenuBar {
         Menu {
-            title: @tr("File");
+            title: root.menu_file;
             MenuItem {
-                title: @tr("Exit");
+                title: root.menu_file_exit;
                 activated => { root.exit_clicked(); }
             }
         }
         Menu {
-            title: @tr("Help");
+            title: root.menu_help;
             MenuItem {
-                title: @tr("Check for updates");
-                activated => { root.check_updates_clicked(); }
-            }
-            MenuItem {
-                title: @tr("Support ArcThumb");
+                title: root.menu_help_donate;
                 activated => { root.donate_clicked(); }
             }
             MenuItem {
-                title: @tr("About ArcThumb");
+                title: root.menu_help_about;
                 activated => { root.about_clicked(); }
             }
         }
@@ -224,11 +265,11 @@ export component MainWindow inherits Window {
             vertical-stretch: 1;
 
             Tab {
-                title: @tr("Files");
+                title: root.tab_files;
                 TabPage {
                     GroupBox {
                         vertical-stretch: 0;
-                        title: @tr("Enabled extensions");
+                        title: root.group_extensions;
                         // 6 columns wide, row-major. We compute the row/col
                         // from the iteration index `i` so the layout follows
                         // `arcthumb::registry::EXTENSIONS` order automatically.
@@ -251,7 +292,7 @@ export component MainWindow inherits Window {
 
                     GroupBox {
                         vertical-stretch: 0;
-                        title: @tr("Image formats used for thumbnails (inside archives)");
+                        title: root.group_image_exts;
                         GridLayout {
                             spacing: 8px;
                             for entry[i] in root.image_extensions: CheckBox {
@@ -270,17 +311,14 @@ export component MainWindow inherits Window {
             }
 
             Tab {
-                title: @tr("Thumbnail");
+                title: root.tab_thumbnail;
                 TabPage {
                     GroupBox {
                         vertical-stretch: 0;
-                        title: @tr("Sort order");
+                        title: root.group_sort;
                         ComboBox {
                             vertical-stretch: 0;
-                            model: [
-                                @tr("Natural (page2 < page10)"),
-                                @tr("Alphabetical"),
-                            ];
+                            model: [root.sort_natural_label, root.sort_alpha_label];
                             // Two-way (`<=>`) is required, not a one-way binding:
                             // the ComboBox writes current-index internally at
                             // init, which severs a one-way binding and leaves the
@@ -291,13 +329,13 @@ export component MainWindow inherits Window {
 
                     GroupBox {
                         vertical-stretch: 0;
-                        title: @tr("Cover image (cover / folder / thumb / thumbnail / front)");
+                        title: root.group_cover;
                         ComboBox {
                             vertical-stretch: 0;
                             model: [
-                                @tr("Use cover if present, else first page"),
-                                @tr("Cover only (no thumbnail otherwise)"),
-                                @tr("Always use first page"),
+                                root.cover_prefer_label,
+                                root.cover_only_label,
+                                root.cover_ignore_label,
                             ];
                             // Two-way (`<=>`) is required — see the sort
                             // ComboBox above for why a one-way binding breaks.
@@ -305,31 +343,33 @@ export component MainWindow inherits Window {
                         }
                     }
 
-                    RegenHint { text: @tr("To apply a change here to thumbnails that already exist, use Regenerate thumbnails."); }
+                    RegenHint { text: root.regen_hint; }
                 }
             }
 
             Tab {
-                title: @tr("Display");
+                title: root.tab_display;
                 TabPage {
                     GroupBox {
                         vertical-stretch: 0;
-                        title: @tr("Identification overlay");
+                        title: root.group_overlay;
                         VerticalLayout {
                             spacing: 6px;
                             CheckBox {
                                 vertical-stretch: 0;
-                                text: @tr("Mark archives with a coloured border");
+                                text: root.overlay_border_label;
                                 checked <=> root.overlay_border;
+                                toggled => { root.style_preview_changed(); }
                             }
                             CheckBox {
                                 vertical-stretch: 0;
-                                text: @tr("Mark archives with a format label (CBZ, EPUB, ...)");
-                                checked <=> root.overlay_label;
+                                text: root.cb_icon_badge_label;
+                                checked <=> root.icon_badge;
+                                toggled => { root.style_preview_changed(); }
                             }
                             Text {
                                 vertical-stretch: 0;
-                                text: @tr("Show the overlay on these file types:");
+                                text: root.overlay_exts_caption;
                             }
                             // Same grid as the Files tab. Greyed out
                             // while both cues above are off, since the
@@ -340,42 +380,210 @@ export component MainWindow inherits Window {
                                     row: Math.floor(i / 6);
                                     col: Math.mod(i, 6);
                                     vertical-stretch: 0;
-                                    enabled: root.overlay_border || root.overlay_label;
+                                    enabled: root.overlay_border || root.icon_badge;
                                     text: entry.name;
                                     checked: entry.enabled;
                                     toggled => {
                                         root.toggle_overlay_extension(i);
+                                        root.style_preview_changed();
                                     }
                                 }
                             }
                         }
                     }
 
-                    RegenHint { text: @tr("To apply a change here to thumbnails that already exist, use Regenerate thumbnails."); }
+                    GroupBox {
+                        vertical-stretch: 0;
+                        title: root.group_format_style;
+                        VerticalLayout {
+                            spacing: 6px;
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text {
+                                    text: root.label_thickness;
+                                    width: 72px;
+                                    vertical-alignment: center;
+                                }
+                                Slider {
+                                    horizontal-stretch: 1;
+                                    minimum: 1;
+                                    maximum: 8;
+                                    value: root.border_thickness;
+                                    changed => {
+                                        root.border_thickness = Math.round(self.value);
+                                        root.style_preview_changed();
+                                    }
+                                }
+                                Text {
+                                    text: "\{root.border_thickness}%";
+                                    width: 44px;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text {
+                                    text: root.label_badge_size;
+                                    width: 72px;
+                                    vertical-alignment: center;
+                                }
+                                Slider {
+                                    horizontal-stretch: 1;
+                                    minimum: 8;
+                                    maximum: 40;
+                                    value: root.badge_scale;
+                                    changed => {
+                                        root.badge_scale = Math.round(self.value);
+                                        root.style_preview_changed();
+                                    }
+                                }
+                                Text {
+                                    text: "\{root.badge_scale}%";
+                                    width: 44px;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text {
+                                    text: root.label_badge_position;
+                                    width: 72px;
+                                    vertical-alignment: center;
+                                }
+                                ComboBox {
+                                    horizontal-stretch: 1;
+                                    model: [
+                                        root.pos_top_left_label,
+                                        root.pos_top_right_label,
+                                        root.pos_bottom_left_label,
+                                        root.pos_bottom_right_label,
+                                        root.pos_center_label,
+                                    ];
+                                    current-index <=> root.badge_position_index;
+                                    selected => { root.style_preview_changed(); }
+                                }
+                            }
+
+                            for fs[i] in root.format_styles : Rectangle {
+                                height: 120px;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    Text {
+                                        text: fs.name;
+                                        width: 52px;
+                                        height: 112px;
+                                        vertical-alignment: center;
+                                    }
+                                    Image {
+                                        width: 84px;
+                                        height: 112px;
+                                        source: fs.portrait;
+                                        image-fit: contain;
+                                    }
+                                    Image {
+                                        width: 112px;
+                                        height: 84px;
+                                        source: fs.landscape;
+                                        image-fit: contain;
+                                    }
+                                    VerticalLayout {
+                                        spacing: 8px;
+                                        width: 228px;
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            Rectangle {
+                                                width: 110px;
+                                                height: 52px;
+                                                border-radius: 4px;
+                                                border-width: 1px;
+                                                border-color: #9a9a9a;
+                                                background: #f7f7f7;
+                                                Image {
+                                                    width: 44px;
+                                                    height: 44px;
+                                                    x: (parent.width - 44px) / 2;
+                                                    y: (parent.height - 44px) / 2;
+                                                    source: fs.icon;
+                                                    image-fit: contain;
+                                                }
+                                            }
+                                            VerticalLayout {
+                                                width: 110px;
+                                                alignment: center;
+                                                Button {
+                                                    width: 110px;
+                                                    height: 28px;
+                                                    text: root.btn_pick_icon;
+                                                    clicked => { root.pick_icon_clicked(i); }
+                                                }
+                                            }
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            Rectangle {
+                                                width: 110px;
+                                                height: 28px;
+                                                border-radius: 4px;
+                                                border-width: 1px;
+                                                border-color: #9a9a9a;
+                                                background: fs.swatch;
+                                                Text {
+                                                    text: fs.swatch_label;
+                                                    color: fs.swatch_fg;
+                                                    font-size: 11px;
+                                                    horizontal-alignment: center;
+                                                    vertical-alignment: center;
+                                                }
+                                                TouchArea {
+                                                    clicked => { root.format_color_clicked(i); }
+                                                }
+                                            }
+                                            Button {
+                                                width: 110px;
+                                                height: 28px;
+                                                text: root.btn_default_icon;
+                                                clicked => { root.reset_format_clicked(i); }
+                                            }
+                                        }
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                            }
+                        }
+                    }
+
+                    RegenHint { text: root.regen_hint; }
 
                     GroupBox {
                         vertical-stretch: 0;
-                        title: @tr("Preview pane");
+                        title: root.group_preview;
                         CheckBox {
                             vertical-stretch: 0;
-                            text: @tr("Enable preview pane (Alt+P)");
+                            text: root.enable_preview_label;
                             checked <=> root.enable_preview;
                         }
                     }
 
                     GroupBox {
                         vertical-stretch: 0;
-                        title: @tr("Language");
+                        title: root.group_language;
                         VerticalLayout {
                             spacing: 6px;
                             ComboBox {
                                 vertical-stretch: 0;
-                                model: root.language_names;
+                                // The two language names are shown in
+                                // their own language on purpose, so they
+                                // can be found from either UI.
+                                model: [root.language_auto_label, "English", "日本語", "简体中文"];
                                 // Two-way (`<=>`) is required — see the sort
                                 // ComboBox for why a one-way binding breaks.
                                 current-index <=> root.language_index;
                             }
-                            RegenHint { text: @tr("A language change shows up the next time you open this window."); }
+                            RegenHint { text: root.language_hint; }
                         }
                     }
                 }
@@ -386,35 +594,134 @@ export component MainWindow inherits Window {
             vertical-stretch: 0;
             spacing: 6px;
             Button {
-                text: @tr("Regenerate thumbnails");
+                text: root.btn_regenerate;
                 clicked => { root.regenerate_clicked(); }
             }
             Rectangle { horizontal-stretch: 1; }
             Button {
-                text: @tr("OK");
+                text: root.btn_ok;
                 primary: true;
                 clicked => { root.ok_clicked(); }
             }
             Button {
-                text: @tr("Cancel");
+                text: root.btn_cancel;
                 clicked => { root.cancel_clicked(); }
             }
             Button {
-                text: @tr("Apply");
+                text: root.btn_apply;
                 clicked => { root.apply_clicked(); }
+            }
+        }
+    }
+    // Colour picker, shown as an in-window overlay so it needs no
+    // separate event loop.
+    if root.color_dialog_open : Rectangle {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        background: transparent;
+
+        TouchArea { }
+
+        Rectangle {
+            width: min(root.width - 48px, 360px);
+            height: 292px;
+            x: (root.width - self.width) / 2;
+            y: (root.height - self.height) / 2;
+            background: #f7f7f7;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: #b0b0b0;
+
+            VerticalLayout {
+                padding: 16px;
+                spacing: 8px;
+
+                Text {
+                    text: root.dialog_color_title;
+                    font-weight: 700;
+                }
+
+                Rectangle {
+                    height: 32px;
+                    border-radius: 4px;
+                    border-width: 1px;
+                    border-color: #909090;
+                    background: root.edit_swatch;
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: root.channel_red; width: 30px; vertical-alignment: center; }
+                    Slider {
+                        horizontal-stretch: 1;
+                        minimum: 0;
+                        maximum: 255;
+                        value: root.edit_r;
+                        changed => { root.edit_r = Math.round(self.value); }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: root.channel_green; width: 30px; vertical-alignment: center; }
+                    Slider {
+                        horizontal-stretch: 1;
+                        minimum: 0;
+                        maximum: 255;
+                        value: root.edit_g;
+                        changed => { root.edit_g = Math.round(self.value); }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: root.channel_blue; width: 30px; vertical-alignment: center; }
+                    Slider {
+                        horizontal-stretch: 1;
+                        minimum: 0;
+                        maximum: 255;
+                        value: root.edit_b;
+                        changed => { root.edit_b = Math.round(self.value); }
+                    }
+                }
+
+                Rectangle { vertical-stretch: 1; }
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    Button {
+                        text: root.btn_reset_color;
+                        clicked => { root.color_reset_clicked(); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    Button {
+                        text: root.btn_ok;
+                        primary: true;
+                        clicked => { root.color_ok_clicked(); }
+                    }
+                    Button {
+                        text: root.btn_cancel;
+                        clicked => { root.color_cancel_clicked(); }
+                    }
+                }
             }
         }
     }
 }
 
 export component AboutDialog inherits Window {
-    title: @tr("About ArcThumb");
+    title: root.dialog_title;
     icon: @image-url("../assets/icon.png");
     preferred-width: 460px;
     preferred-height: 460px;
 
-    // "ArcThumb 1.2.3", set from Rust. Not translated.
+    in property <string> dialog_title;
     in property <string> version_text;
+    in property <string> version_label;
+    in property <string> body_text;
+    in property <string> btn_close;
 
     callback close_clicked();
 
@@ -423,14 +730,20 @@ export component AboutDialog inherits Window {
         spacing: 14px;
 
         Text {
-            text: root.version_text;
+            text: "ArcThumb Pink";
             font-size: 18px;
             font-weight: 700;
             horizontal-alignment: center;
         }
 
         Text {
-            text: @tr("ArcThumb — archive thumbnail provider for Windows Explorer.\n\nThis application uses Slint (https://slint.dev) under the Slint Royalty-Free License 2.0.");
+            text: root.version_label + " " + root.version_text;
+            horizontal-alignment: center;
+            opacity: 0.75;
+        }
+
+        Text {
+            text: root.body_text;
             wrap: word-wrap;
             horizontal-alignment: center;
         }
@@ -442,7 +755,7 @@ export component AboutDialog inherits Window {
         HorizontalBox {
             Rectangle { horizontal-stretch: 1; }
             Button {
-                text: @tr("Close");
+                text: root.btn_close;
                 clicked => { root.close_clicked(); }
             }
             Rectangle { horizontal-stretch: 1; }
@@ -450,61 +763,17 @@ export component AboutDialog inherits Window {
     }
 }
 
-export component UpdateDialog inherits Window {
-    title: @tr("Update available");
-    icon: @image-url("../assets/icon.png");
-    preferred-width: 440px;
-    preferred-height: 220px;
-
-    // Version numbers without the leading "v"; the message adds it.
-    in property <string> latest_version;
-    in property <string> current_version;
-
-    in-out property <bool> skip_checked: false;
-
-    callback open_clicked();
-    callback later_clicked();
-
-    VerticalBox {
-        padding: 18px;
-        spacing: 14px;
-
-        Text {
-            text: @tr("A new version of ArcThumb is available: v{}  (current: v{})", root.latest_version, root.current_version);
-            wrap: word-wrap;
-        }
-
-        CheckBox {
-            text: @tr("Skip this version");
-            checked <=> root.skip_checked;
-        }
-
-        Rectangle { vertical-stretch: 1; }
-
-        HorizontalBox {
-            spacing: 6px;
-            Rectangle { horizontal-stretch: 1; }
-            Button {
-                text: @tr("Open download page");
-                primary: true;
-                clicked => { root.open_clicked(); }
-            }
-            Button {
-                text: @tr("Remind me later");
-                clicked => { root.later_clicked(); }
-            }
-        }
-    }
-}
-
 export component DonationDialog inherits Window {
-    title: @tr("Thank you for updating!");
+    title: root.dialog_title;
     icon: @image-url("../assets/icon.png");
     preferred-width: 440px;
     preferred-height: 220px;
 
-    // Version number without the leading "v"; the message adds it.
-    in property <string> version;
+    in property <string> dialog_title;
+    in property <string> message_text;
+    in property <string> dont_show_label;
+    in property <string> btn_support;
+    in property <string> btn_later;
 
     in-out property <bool> dont_show_checked: false;
 
@@ -516,12 +785,12 @@ export component DonationDialog inherits Window {
         spacing: 14px;
 
         Text {
-            text: @tr("ArcThumb has been updated to v{}.\nWould you like to support development?", root.version);
+            text: root.message_text;
             wrap: word-wrap;
         }
 
         CheckBox {
-            text: @tr("Don't show this again");
+            text: root.dont_show_label;
             checked <=> root.dont_show_checked;
         }
 
@@ -531,26 +800,59 @@ export component DonationDialog inherits Window {
             spacing: 6px;
             Rectangle { horizontal-stretch: 1; }
             Button {
-                text: @tr("Open support page");
+                text: root.btn_support;
                 primary: true;
                 clicked => { root.support_clicked(); }
             }
             Button {
-                text: @tr("Maybe next time");
+                text: root.btn_later;
                 clicked => { root.later_clicked(); }
             }
         }
     }
 }
 
-// Preview-only wrapper. The production `MainWindow` receives its
-// toggle lists and the language dropdown entries from Rust at
-// startup; VS Code's Slint preview and `slint-viewer` have no Rust
-// side, so they would render the grids and the dropdown empty. This
-// component inherits `MainWindow` and assigns plausible defaults so
-// the preview shows a realistic layout. Not used by the binary.
+// Preview-only wrapper. The production `MainWindow` receives every
+// `in property <string>` from Rust at startup; VS Code's Slint preview
+// and `slint-viewer` have no Rust side, so they render those properties
+// as empty strings and the toggle lists as empty arrays. This component
+// inherits `MainWindow` and assigns plausible Japanese defaults so the
+// preview shows a realistic layout. Not used by the binary — Rust still
+// instantiates `MainWindow` directly, and these defaults are overridden
+// the moment `set_*` is called at startup.
 export component MainWindowPreview inherits MainWindow {
-    language_names: ["Automatic (follow Windows)", "English", "日本語"];
+    window_title: "ArcThumb 設定";
+    menu_file: "ファイル";
+    menu_file_exit: "終了";
+    menu_help: "ヘルプ";
+    menu_help_donate: "ArcThumb を支援する";
+    menu_help_about: "ArcThumb について";
+    tab_files: "対象ファイル";
+    tab_thumbnail: "サムネイル";
+    tab_display: "表示";
+    group_extensions: "有効にする拡張子";
+    group_image_exts: "サムネイルに使う画像形式 (アーカイブ内)";
+    group_sort: "並び順";
+    sort_natural_label: "自然順 (page2 < page10)";
+    sort_alpha_label: "アルファベット順";
+    group_cover: "カバー画像 (cover / folder / thumb / thumbnail / front)";
+    cover_prefer_label: "カバーを優先（無ければ先頭ページ）";
+    cover_only_label: "カバーがあるときだけ表示（無ければ通常アイコン）";
+    cover_ignore_label: "常に先頭ページを使う";
+    group_overlay: "識別オーバーレイ";
+    regen_hint: "作成済みのサムネイルに反映するには「サムネイルを再生成」を実行してください。";
+    group_preview: "プレビュー ウィンドウ";
+    enable_preview_label: "プレビュー ウィンドウを有効にする (Alt+P)";
+    group_language: "言語";
+    language_auto_label: "自動 (Windows に合わせる)";
+    language_hint: "言語の変更は、この設定画面を次に開いたときに反映されます。";
+    overlay_border_label: "アーカイブを色付きの枠線で示す";
+    overlay_label_label: "アーカイブにフォーマットラベルを表示 (CBZ, EPUB, ...)";
+    overlay_exts_caption: "オーバーレイを付ける拡張子:";
+    btn_ok: "OK";
+    btn_cancel: "キャンセル";
+    btn_apply: "適用";
+    btn_regenerate: "サムネイルを再生成";
 
     // Dummy toggle rows so the grids actually render. Lengths roughly
     // match the real `registry::EXTENSIONS` and `SUPPORTED_IMAGE_EXTS`

@@ -1,1 +1,6 @@
+# Build output
 /target
+
+# Installer output
+/ArcThumb-Pink-Setup.exe
+*.zip

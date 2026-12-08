@@ -13,7 +13,7 @@
 
 use std::fs::OpenOptions;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use crate::limits;
@@ -47,8 +47,21 @@ pub fn log(msg: &str) {
     if !enabled() {
         return;
     }
-    let path = std::env::temp_dir().join("arcthumb.log");
+    let path = log_path();
     log_to(&path, msg);
+}
+
+/// Prefer the install directory when it exists: `%TEMP%` is not
+/// writable for every host process on every machine, and the config
+/// tool's folder is easier for users to find.
+fn log_path() -> PathBuf {
+    if let Ok(base) = std::env::var("LOCALAPPDATA") {
+        let dir = Path::new(&base).join("ArcThumbMod");
+        if dir.exists() {
+            return dir.join("arcthumb.log");
+        }
+    }
+    std::env::temp_dir().join("arcthumb.log")
 }
 
 #[macro_export]

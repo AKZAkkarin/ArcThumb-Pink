@@ -4,7 +4,7 @@
 ;   cargo build --release
 ;   iscc installer\arcthumb.iss
 ;
-; Output: target\installer\ArcThumb-Setup.exe
+; Output: target\installer\ArcThumb-Pink-Setup.exe
 ;
 ; The installer supports BOTH per-user and per-machine modes via the
 ; standard Inno "auto" install mode. The mode is picked from one of
@@ -34,10 +34,10 @@
 ; Pre-uninstall: silently calls `arcthumb-config.exe --uninstall`,
 ; which best-effort cleans both HKCU and HKLM, then removes files.
 
-#define MyAppName       "ArcThumb"
-#define MyAppVersion    "0.7.2"
-#define MyAppPublisher  "citrussoda-com"
-#define MyAppURL        "https://github.com/citrussoda-com/ArcThumb"
+#define MyAppName       "ArcThumb Pink"
+#define MyAppVersion    "0.12.0-pink.2.3"
+#define MyAppPublisher  "Local build"
+#define MyAppURL        ""
 #define MyAppExeName    "arcthumb-config.exe"
 
 [Setup]
@@ -59,7 +59,7 @@ DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 LicenseFile=..\LICENSE-MIT
 OutputDir=..\target\installer
-OutputBaseFilename=ArcThumb-Setup
+OutputBaseFilename=ArcThumb-Pink-Setup
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
@@ -78,7 +78,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 ; is what Apps & Features actually displays.
 UninstallDisplayIcon={app}\{#MyAppExeName}
 UninstallDisplayName={#MyAppName} {#MyAppVersion}
-; Icon for the installer .exe itself (`ArcThumb-Setup.exe`).
+; Icon for the installer .exe itself (`ArcThumb-Pink-Setup.exe`).
 SetupIconFile=..\assets\icon.ico
 
 [Languages]

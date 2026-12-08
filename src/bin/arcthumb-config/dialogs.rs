@@ -1,9 +1,8 @@
 //! Slint sub-dialogs hosted by `arcthumb-config`.
 //!
-//! Currently three: About, Update, Donation. All three are
-//! non-modal Slint windows shown on top of the main settings
-//! window, kept alive until the user closes them via one of their
-//! buttons.
+//! Currently two: About and Donation. Both are non-modal Slint windows
+//! shown on top of the main settings window, kept alive until the user
+//! closes them via one of their buttons.
 //!
 //! ## Lifetime pattern
 //!
@@ -28,15 +27,11 @@
 //!
 //! ## Why a separate module
 //!
-//! Phase 2 of the refactor pulled these three dialogs out of
-//! `ui.rs` to shrink it below 600 lines. The dialogs themselves
-//! share nothing with the main settings logic beyond a couple of
-//! `update::*` references, so moving them out is a pure file-level
-//! split with no behaviour change.
-//!
-//! All three dialogs carry their own strings as `@tr("...")` in
-//! `ui/main.slint`; the Rust side only feeds in the data (version
-//! numbers, the support URL) that the text is built around.
+//! Phase 2 of the refactor pulled these dialogs out of `ui.rs` to
+//! shrink it below 600 lines. The dialogs themselves share nothing
+//! with the main settings logic beyond a couple of `donation::*` and
+//! `locale::Strings` references, so moving them out is a pure
+//! file-level split with no behaviour change.
 
 use std::cell::RefCell;
 use std::thread::LocalKey;
@@ -44,12 +39,12 @@ use std::time::Duration;
 
 use slint::{CloseRequestResponse, ComponentHandle, SharedString, Timer};
 
-use crate::ui::{AboutDialog, DonationDialog, UpdateDialog};
-use crate::update;
+use crate::donation;
+use crate::locale::Strings;
+use crate::ui::{AboutDialog, DonationDialog};
 
 thread_local! {
     static ABOUT_DIALOG: RefCell<Option<AboutDialog>> = const { RefCell::new(None) };
-    static UPDATE_DIALOG: RefCell<Option<UpdateDialog>> = const { RefCell::new(None) };
     static DONATION_DIALOG: RefCell<Option<DonationDialog>> = const { RefCell::new(None) };
 }
 
@@ -65,7 +60,7 @@ fn clear_slot_soon<T: 'static>(slot: &'static LocalKey<RefCell<Option<T>>>) {
 // About dialog — Slint window so we can embed `AboutSlint`.
 // =============================================================================
 
-pub fn show_about() {
+pub fn show_about(strings: &Strings) {
     // Already open? Do nothing — Slint will keep the existing window
     // focused. We avoid stacking duplicate dialogs on rapid clicks.
     let already_open = ABOUT_DIALOG.with(|h| h.borrow().is_some());
@@ -77,10 +72,11 @@ pub fn show_about() {
         Ok(d) => d,
         Err(_) => return,
     };
-    dialog.set_version_text(SharedString::from(format!(
-        "ArcThumb {}",
-        update::current_version()
-    )));
+    dialog.set_dialog_title(SharedString::from(strings.about_title));
+    dialog.set_version_text(SharedString::from(env!("CARGO_PKG_VERSION")));
+    dialog.set_version_label(SharedString::from(strings.about_version_label));
+    dialog.set_body_text(SharedString::from(strings.about_body));
+    dialog.set_btn_close(SharedString::from(strings.btn_close));
 
     let weak = dialog.as_weak();
     dialog.on_close_clicked(move || {
@@ -100,88 +96,16 @@ pub fn show_about() {
 }
 
 // =============================================================================
-// Update dialog — Slint window with a "Skip this version" checkbox.
-// =============================================================================
-
-pub fn show_update_dialog(info: update::UpdateInfo) {
-    let already_open = UPDATE_DIALOG.with(|h| h.borrow().is_some());
-    if already_open {
-        return;
-    }
-
-    let dialog = match UpdateDialog::new() {
-        Ok(d) => d,
-        Err(_) => return,
-    };
-
-    dialog.set_latest_version(SharedString::from(info.latest_version.as_str()));
-    dialog.set_current_version(SharedString::from(update::current_version()));
-
-    // Open download page. Honors the skip checkbox so the user can
-    // both grab the new version and tell us not to remind them again.
-    {
-        let weak = dialog.as_weak();
-        let release_url = info.release_url.clone();
-        let latest_version = info.latest_version.clone();
-        dialog.on_open_clicked(move || {
-            if let Some(d) = weak.upgrade() {
-                if d.get_skip_checked() {
-                    update::skip_version(&latest_version);
-                }
-                let _ = d.hide();
-            }
-            update::open_url(&release_url);
-            UPDATE_DIALOG.with(|h| *h.borrow_mut() = None);
-        });
-    }
-
-    // Remind me later. Same checkbox handling, no URL.
-    {
-        let weak = dialog.as_weak();
-        let latest_version = info.latest_version.clone();
-        dialog.on_later_clicked(move || {
-            if let Some(d) = weak.upgrade() {
-                if d.get_skip_checked() {
-                    update::skip_version(&latest_version);
-                }
-                let _ = d.hide();
-            }
-            UPDATE_DIALOG.with(|h| *h.borrow_mut() = None);
-        });
-    }
-
-    // Title-bar close. Same as "remind me later".
-    {
-        let weak = dialog.as_weak();
-        let latest_version = info.latest_version.clone();
-        dialog.window().on_close_requested(move || {
-            if let Some(d) = weak.upgrade()
-                && d.get_skip_checked()
-            {
-                update::skip_version(&latest_version);
-            }
-            clear_slot_soon(&UPDATE_DIALOG);
-            CloseRequestResponse::HideWindow
-        });
-    }
-
-    if dialog.show().is_ok() {
-        UPDATE_DIALOG.with(|h| *h.borrow_mut() = Some(dialog));
-    }
-}
-
-// =============================================================================
 // Donation dialog — post-update prompt linking to the support page.
 // =============================================================================
 
 /// Post-update prompt shown once after the user installs a newer
 /// build. It nudges toward the support page and carries the "don't
 /// show again" checkbox that governs whether this prompt fires again.
-/// The button opens `support_url` (`Texts.support_url`, so it is the
-/// page for the UI language); the platform links (GitHub Sponsors,
-/// Buy Me a Coffee) live on that page, so the binary never bakes in a
-/// donation URL that could go stale.
-pub fn show_donation_dialog(version: &str, support_url: String) {
+/// The button opens `support_url`; the platform links (GitHub
+/// Sponsors, Buy Me a Coffee) live on that page, so the binary never
+/// bakes in a donation URL that could go stale.
+pub fn show_donation_dialog(version: &str, strings: &'static Strings) {
     let already_open = DONATION_DIALOG.with(|h| h.borrow().is_some());
     if already_open {
         return;
@@ -192,7 +116,13 @@ pub fn show_donation_dialog(version: &str, support_url: String) {
         Err(_) => return,
     };
 
-    dialog.set_version(SharedString::from(version));
+    let body = strings.donation_prompt.replacen("{}", version, 1);
+
+    dialog.set_dialog_title(SharedString::from(strings.donation_title));
+    dialog.set_message_text(SharedString::from(body));
+    dialog.set_dont_show_label(SharedString::from(strings.donation_dont_show_checkbox));
+    dialog.set_btn_support(SharedString::from(strings.donation_btn_support));
+    dialog.set_btn_later(SharedString::from(strings.donation_btn_later));
 
     // Open the support page. The "don't show again" checkbox is a hard
     // dismissal, so honor it before leaving.
@@ -201,11 +131,11 @@ pub fn show_donation_dialog(version: &str, support_url: String) {
         dialog.on_support_clicked(move || {
             if let Some(d) = weak.upgrade() {
                 if d.get_dont_show_checked() {
-                    update::dismiss_donation();
+                    donation::dismiss_donation();
                 }
                 let _ = d.hide();
             }
-            update::open_url(&support_url);
+            donation::open_url(strings.support_url);
             DONATION_DIALOG.with(|h| *h.borrow_mut() = None);
         });
     }
@@ -217,9 +147,9 @@ pub fn show_donation_dialog(version: &str, support_url: String) {
         dialog.on_later_clicked(move || {
             if let Some(d) = weak.upgrade() {
                 if d.get_dont_show_checked() {
-                    update::dismiss_donation();
+                    donation::dismiss_donation();
                 } else {
-                    update::record_donation_skip();
+                    donation::record_donation_skip();
                 }
                 let _ = d.hide();
             }
@@ -233,9 +163,9 @@ pub fn show_donation_dialog(version: &str, support_url: String) {
         dialog.window().on_close_requested(move || {
             if let Some(d) = weak.upgrade() {
                 if d.get_dont_show_checked() {
-                    update::dismiss_donation();
+                    donation::dismiss_donation();
                 } else {
-                    update::record_donation_skip();
+                    donation::record_donation_skip();
                 }
             }
             clear_slot_soon(&DONATION_DIALOG);

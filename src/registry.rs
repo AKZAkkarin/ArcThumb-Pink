@@ -85,6 +85,11 @@ pub const EXTENSIONS: &[&str] = &[
     ".azw3",
 ];
 
+/// Number of registered archive extensions. Used as the array length
+/// for the per-format border colours in [`crate::settings::Settings`],
+/// so adding a format here automatically widens that array.
+pub const EXT_COUNT: usize = EXTENSIONS.len();
+
 /// Extensions bound by every build that predates the `KnownExtensions`
 /// value. An install with no recorded list is assumed to have known
 /// exactly these. **Frozen**: new formats go in [`EXTENSIONS`] only.

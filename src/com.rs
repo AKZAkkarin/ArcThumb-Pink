@@ -78,6 +78,18 @@ fn try_generate_thumbnail(
     // the bare cover image.
     overlay::apply_overlay(&mut resized, extracted.kind, file_ext.as_deref(), settings);
 
+    // Diagnostic: when logging is on, drop the exact bitmap we are about
+    // to hand back, so a mismatch with what Explorer renders can be told
+    // apart from a rendering/caching problem.
+    if std::env::var_os("ARCTHUMB_LOG").is_some()
+        && let Ok(base) = std::env::var("LOCALAPPDATA")
+    {
+        let dir = std::path::Path::new(&base).join("ArcThumbMod");
+        if dir.exists() {
+            let _ = resized.save(dir.join("last_thumb.png"));
+        }
+    }
+
     let hbmp = bitmap::from_rgba(&resized)?;
     Ok(hbmp)
 }

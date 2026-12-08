@@ -26,7 +26,11 @@ use ab_glyph::{Font, FontRef, Glyph, PxScale, ScaleFont, point};
 use image::{Rgba, RgbaImage};
 
 use crate::archive::ContentKind;
-use crate::settings::Settings;
+use crate::assoc_icon;
+use crate::settings::{
+    BadgePosition, MAX_BADGE_SCALE, MAX_BORDER_THICKNESS, MIN_BADGE_SCALE, MIN_BORDER_THICKNESS,
+    Settings,
+};
 
 /// A–Z / 0–9 subset of Roboto Bold (Apache-2.0). See `assets/fonts/`.
 static FONT_BYTES: &[u8] = include_bytes!("../assets/fonts/Roboto-Bold-subset.ttf");
@@ -159,36 +163,234 @@ pub fn apply_overlay(
     file_ext: Option<&str>,
     settings: &Settings,
 ) {
-    if !settings.overlay_border && !settings.overlay_label {
+    if !settings.overlay_border && !settings.overlay_label && !settings.icon_badge {
         return;
     }
-    if !settings.overlay_allowed_for(toggle_ext(kind, file_ext)) {
+    let ext = toggle_ext(kind, file_ext);
+    if !settings.overlay_allowed_for(ext) {
         return;
     }
 
-    let group = group_for(kind);
-    let (w, h) = img.dimensions();
-    let min_dim = w.min(h);
+    let min_dim = img.width().min(img.height());
+    if min_dim == 0 {
+        return;
+    }
+
+    // The text label is retired — the corner is the program icon now.
+    // The branch stays so a `Settings` built by hand (tests, or a
+    // future format that wants a caption) still renders.
+    if settings.overlay_label && min_dim >= LABEL_MIN_PX {
+        let group = group_for(kind);
+        match label_for(kind, file_ext) {
+            LabelSlot::Text(text) => draw_label_text(img, &text, group.color()),
+        }
+    }
+
+    render_cues(img, ext, settings, None);
+}
+
+/// Draw the border and the corner badge, without the master-toggle or
+/// per-extension gating that [`apply_overlay`] applies around it.
+///
+/// The configuration GUI calls this for its per-format previews: passing
+/// the same [`Settings`] (toggles included) makes the preview show what
+/// Explorer will bake in, and `icon_override` previews an icon that has
+/// not been saved to the registry yet. A manual border colour always
+/// wins; otherwise the override icon's dominant colour is used, falling
+/// back to the registered extension icon.
+pub fn render_cues(
+    img: &mut RgbaImage,
+    ext: &str,
+    settings: &Settings,
+    icon_override: Option<&RgbaImage>,
+) {
+    let min_dim = img.width().min(img.height());
     if min_dim == 0 {
         return;
     }
 
     if settings.overlay_border {
-        draw_border(img, group.color(), border_thickness(min_dim));
+        // A format-specific override wins; otherwise the colour comes
+        // from the icon the installed archiver registered for this
+        // format, so all `.cbz` files share a hue that matches the
+        // program they open with.
+        let color = settings
+            .border_color_for(ext)
+            .map(|[r, g, b]| Rgba([r, g, b, 255]))
+            .or_else(|| {
+                icon_override.map(|icon| {
+                    let [r, g, b] = assoc_icon::border_rgb_for_image(icon);
+                    Rgba([r, g, b, 255])
+                })
+            })
+            .unwrap_or_else(|| assoc_icon::border_color_for_ext(ext));
+        crate::alog!(
+            "  overlay: ext={ext} border=#{:02X}{:02X}{:02X} thickness={} badge={}",
+            color.0[0],
+            color.0[1],
+            color.0[2],
+            settings.border_thickness,
+            settings.badge_scale
+        );
+        draw_border(
+            img,
+            color,
+            border_thickness(min_dim, settings.border_thickness),
+        );
     }
 
-    // Drop the label on icons too small for it to be legible; the
-    // border alone still flags the file as an archive.
-    if settings.overlay_label && min_dim >= LABEL_MIN_PX {
-        match label_for(kind, file_ext) {
-            LabelSlot::Text(text) => draw_label_text(img, &text, group.color()),
+    if settings.icon_badge {
+        draw_icon_badge(
+            img,
+            ext,
+            min_dim,
+            settings.badge_position,
+            settings.badge_scale,
+            icon_override,
+        );
+    }
+}
+
+/// Border width: `percent` of the shorter side, at least 1 px.
+fn border_thickness(min_dim: u32, percent: u8) -> u32 {
+    let pct = percent.clamp(MIN_BORDER_THICKNESS, MAX_BORDER_THICKNESS) as f32;
+    ((min_dim as f32 * pct / 100.0).round() as u32).max(1)
+}
+
+/// Badge side in pixels: `percent` of the shorter side (clamped to
+/// [`MIN_BADGE_SCALE`]..=[`MAX_BADGE_SCALE`]), so the badge keeps the same
+/// visual weight whether Explorer asks for 32 px or 2560 px. There is no
+/// absolute cap: folder thumbnails request 2560 px tiles, and a fixed
+/// 48 px cap made the badge a speck there. The final clamp keeps a large
+/// setting from covering more than a third of the cover art.
+fn badge_size(min_dim: u32, percent: u8) -> u32 {
+    let pct = percent.clamp(MIN_BADGE_SCALE, MAX_BADGE_SCALE) as f32;
+    let scaled = (min_dim as f32 * pct / 100.0).round() as u32;
+    scaled.clamp(8, (min_dim / 3).max(8))
+}
+
+/// Draw the format's program icon at the configured position, on a
+/// translucent white plate so it survives a dark cover.
+///
+/// The default is bottom-left: the shell and third-party extensions
+/// often stamp their own badge in the bottom-right corner, and two
+/// badges in the same spot just cover each other.
+fn draw_icon_badge(
+    img: &mut RgbaImage,
+    ext: &str,
+    min_dim: u32,
+    position: BadgePosition,
+    scale: u8,
+    icon_override: Option<&RgbaImage>,
+) {
+    // Prefer the caller's icon (the config GUI previewing an unsaved
+    // choice), otherwise ask the shell for the format's registered icon.
+    let source = match icon_override {
+        Some(icon) => icon.clone(),
+        None => match assoc_icon::icon_for_ext(ext) {
+            Some(icon) => icon,
+            None => return,
+        },
+    };
+    crate::alog!(
+        "  badge: ext={ext} icon={}x{} scale={scale}",
+        source.width(),
+        source.height()
+    );
+
+    let badge = badge_size(min_dim, scale);
+    let margin = ((min_dim as f32 * 0.06).round() as u32).max(2);
+    let (w, h) = img.dimensions();
+    if badge + margin >= w.min(h) {
+        return;
+    }
+
+    let (x0, y0) = badge_origin(position, w, h, badge, margin);
+
+    // Small thumbnails get the bare icon: a plate would eat most of
+    // the corner and read as a smudge.
+    if min_dim >= 32 {
+        draw_badge_plate(img, x0, y0, badge);
+    }
+
+    let inner = if min_dim >= 32 {
+        ((badge as f32 * 0.74).round() as u32).max(8)
+    } else {
+        badge
+    };
+    let icon =
+        image::imageops::resize(&source, inner, inner, image::imageops::FilterType::Lanczos3);
+    let ix = x0 + (badge - inner) / 2;
+    let iy = y0 + (badge - inner) / 2;
+    for (x, y, pixel) in icon.enumerate_pixels() {
+        let px = ix + x;
+        let py = iy + y;
+        if px >= w || py >= h {
+            continue;
+        }
+        let dst = img.get_pixel_mut(px, py);
+        *dst = blend_rgba(*dst, *pixel);
+    }
+}
+
+/// Top-left pixel of the badge for a given position.
+fn badge_origin(position: BadgePosition, w: u32, h: u32, badge: u32, margin: u32) -> (u32, u32) {
+    let right = w.saturating_sub(margin + badge);
+    let bottom = h.saturating_sub(margin + badge);
+    match position {
+        BadgePosition::TopLeft => (margin, margin),
+        BadgePosition::TopRight => (right, margin),
+        BadgePosition::BottomLeft => (margin, bottom),
+        BadgePosition::BottomRight => (right, bottom),
+        BadgePosition::Center => (w.saturating_sub(badge) / 2, h.saturating_sub(badge) / 2),
+    }
+}
+
+/// Translucent rounded plate behind the badge icon.
+fn draw_badge_plate(img: &mut RgbaImage, x0: u32, y0: u32, size: u32) {
+    let fill = Rgba([255, 255, 255, 204]); // ~80% opaque
+    let rim = Rgba([110, 110, 110, 90]);
+    let radius = size as f32 * 0.22;
+    for y in 0..size {
+        for x in 0..size {
+            let distance = rounded_rect_sdf(
+                x as f32 + 0.5,
+                y as f32 + 0.5,
+                size as f32,
+                size as f32,
+                radius,
+            );
+            let coverage = (0.5 - distance).clamp(0.0, 1.0);
+            if coverage <= 0.0 {
+                continue;
+            }
+            // 1 px rim, then the fill inset by that rim.
+            let inner = (0.5 - (distance + 1.0)).clamp(0.0, 1.0);
+            let dst = img.get_pixel_mut(x0 + x, y0 + y);
+            *dst = blend_rgba_coverage(*dst, rim, coverage);
+            *dst = blend_rgba_coverage(*dst, fill, inner);
         }
     }
 }
 
-/// Border width: ~4% of the shorter side, at least 2 px.
-fn border_thickness(min_dim: u32) -> u32 {
-    ((min_dim as f32 * 0.04).round() as u32).max(2)
+/// Alpha-blend `src` over `dst` using `src`'s own alpha.
+fn blend_rgba(dst: Rgba<u8>, src: Rgba<u8>) -> Rgba<u8> {
+    blend_rgba_coverage(dst, src, 1.0)
+}
+
+/// Alpha-blend `src` over `dst`, scaling its alpha by `coverage`.
+fn blend_rgba_coverage(dst: Rgba<u8>, src: Rgba<u8>, coverage: f32) -> Rgba<u8> {
+    let alpha = (src.0[3] as f32 / 255.0) * coverage.clamp(0.0, 1.0);
+    if alpha <= 0.0 {
+        return dst;
+    }
+    let mix = |d: u8, s: u8| (d as f32 * (1.0 - alpha) + s as f32 * alpha).round() as u8;
+    Rgba([
+        mix(dst.0[0], src.0[0]),
+        mix(dst.0[1], src.0[1]),
+        mix(dst.0[2], src.0[2]),
+        255,
+    ])
 }
 
 /// Paint an opaque frame of width `t` around the image edges.
@@ -261,7 +463,8 @@ fn draw_label_text(img: &mut RgbaImage, text: &str, chip: Rgba<u8>) {
     }
 
     // Bottom-right, tucked just inside the border.
-    let margin = border_thickness(min_dim) + (font_px * 0.15).round() as u32;
+    let margin = border_thickness(min_dim, crate::settings::DEFAULT_BORDER_THICKNESS)
+        + (font_px * 0.15).round() as u32;
     let chip_x = w.saturating_sub(chip_w).saturating_sub(margin);
     let chip_y = h.saturating_sub(chip_h).saturating_sub(margin);
 
@@ -357,6 +560,7 @@ mod tests {
         Settings {
             overlay_border: false,
             overlay_label: false,
+            icon_badge: false,
             ..Settings::default()
         }
     }
@@ -469,18 +673,98 @@ mod tests {
     }
 
     #[test]
-    fn border_paints_the_corner_with_the_group_color() {
+    fn border_uses_the_custom_colour_for_its_format() {
+        let mut img = solid(128, 128, Rgba([10, 20, 30, 255]));
+        let mut settings = Settings {
+            overlay_border: true,
+            ..off()
+        };
+        settings.border_colors[0] = Some([0, 160, 255]); // .zip
+        apply_overlay(&mut img, ContentKind::Zip, None, &settings);
+        assert_eq!(*img.get_pixel(0, 0), Rgba([0, 160, 255, 255]));
+        assert_eq!(*img.get_pixel(127, 127), Rgba([0, 160, 255, 255]));
+        // Centre is untouched.
+        assert_eq!(*img.get_pixel(64, 64), Rgba([10, 20, 30, 255]));
+        // Default 4% of 128 px = 5 px, so the band ends before x = 5.
+        assert_eq!(*img.get_pixel(4, 64), Rgba([0, 160, 255, 255]));
+        assert_eq!(*img.get_pixel(5, 64), Rgba([10, 20, 30, 255]));
+    }
+
+    #[test]
+    fn badge_scales_with_the_thumbnail() {
+        // 256 px is Explorer's normal thumbnail bucket; 2560 px is what
+        // folder composition asks for. The badge must not be a speck at
+        // the large end.
+        assert_eq!(badge_size(256, 19), 49);
+        assert!(badge_size(2560, 19) >= 400);
+        assert!(badge_size(32, 19) >= 8);
+        assert_eq!(badge_size(0, 19), 8, "never zero");
+    }
+
+    #[test]
+    fn badge_size_follows_the_setting_and_its_clamps() {
+        assert_eq!(badge_size(256, 8), 20, "8% of 256 rounds to 20");
+        assert_eq!(badge_size(256, 40), 85, "40% is capped at a third");
+        assert_eq!(badge_size(256, 0), 20, "clamped up to 8%");
+        assert_eq!(badge_size(256, 99), 85, "clamped down to 40%");
+    }
+
+    #[test]
+    fn render_cues_honours_the_master_toggles() {
+        let original = solid(128, 128, Rgba([10, 20, 30, 255]));
+
+        // Both cues off: the preview stays bare.
+        let mut img = original.clone();
+        render_cues(&mut img, ".zip", &off(), None);
+        assert_eq!(img, original, "nothing is drawn while both toggles are off");
+
+        // Border on: the frame uses the format's colour.
+        let mut settings = Settings {
+            overlay_border: true,
+            ..off()
+        };
+        settings.border_colors[0] = Some([0, 160, 255]);
+        let mut img = original.clone();
+        render_cues(&mut img, ".zip", &settings, None);
+        assert_eq!(*img.get_pixel(0, 0), Rgba([0, 160, 255, 255]));
+        assert_eq!(*img.get_pixel(64, 64), Rgba([10, 20, 30, 255]));
+    }
+
+    #[test]
+    fn render_cues_derives_the_border_from_the_override_icon() {
+        let icon = solid(8, 8, Rgba([0, 160, 255, 255]));
+        let [r, g, b] = assoc_icon::border_rgb_for_image(&icon);
         let mut img = solid(128, 128, Rgba([10, 20, 30, 255]));
         let settings = Settings {
             overlay_border: true,
             ..off()
         };
-        apply_overlay(&mut img, ContentKind::Zip, None, &settings);
-        // ContentKind::Zip → Archive → orange.
-        assert_eq!(*img.get_pixel(0, 0), FormatGroup::Archive.color());
-        assert_eq!(*img.get_pixel(127, 127), FormatGroup::Archive.color());
-        // Centre is untouched.
-        assert_eq!(*img.get_pixel(64, 64), Rgba([10, 20, 30, 255]));
+        render_cues(&mut img, ".zip", &settings, Some(&icon));
+        assert_eq!(*img.get_pixel(0, 0), Rgba([r, g, b, 255]));
+    }
+
+    #[test]
+    fn a_manual_colour_beats_the_override_icon() {
+        // Picking a new icon must not silently replace a hand-picked
+        // colour; only "auto" follows the icon.
+        let icon = solid(8, 8, Rgba([0, 160, 255, 255]));
+        let mut settings = Settings {
+            overlay_border: true,
+            ..off()
+        };
+        settings.border_colors[0] = Some([1, 2, 3]);
+        let mut img = solid(128, 128, Rgba([10, 20, 30, 255]));
+        render_cues(&mut img, ".zip", &settings, Some(&icon));
+        assert_eq!(*img.get_pixel(0, 0), Rgba([1, 2, 3, 255]));
+    }
+
+    #[test]
+    fn border_thickness_follows_the_setting() {
+        assert_eq!(border_thickness(256, 1), 3, "1% of 256 rounds to 3");
+        assert_eq!(border_thickness(256, 8), 20, "8% of 256 rounds to 20");
+        assert_eq!(border_thickness(16, 1), 1, "never below 1 px");
+        assert_eq!(border_thickness(256, 0), 3, "clamped up to 1%");
+        assert_eq!(border_thickness(256, 99), 20, "clamped down to 8%");
     }
 
     #[test]

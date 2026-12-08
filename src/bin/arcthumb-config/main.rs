@@ -47,14 +47,15 @@ mod cache;
 mod cli;
 mod dialogs;
 mod dll_path;
+mod donation;
 mod elevate;
 mod extension_model;
+mod file_dialog;
 mod locale;
 mod message_box;
+mod preview;
 mod state;
 mod ui;
-mod update;
-mod update_check;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -100,8 +101,11 @@ fn main() {
             // not even a console line — and reports the binary as
             // broken. Reported in microsoft/winget-pkgs#364519.
             if let Err(e) = ui::run_gui() {
-                let (title, body) = locale::gui_init_failure_message();
-                message_box::error(title, &format!("{body}\n\n{e}"));
+                let strings = locale::current();
+                message_box::error(
+                    strings.error_title,
+                    &format!("{}\n\n{e}", strings.error_gui_init),
+                );
                 std::process::exit(5);
             }
         }

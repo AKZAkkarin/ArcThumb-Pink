@@ -14,6 +14,11 @@
 //!     OverlayBorder     REG_DWORD 0 | 1
 //!     OverlayLabel      REG_DWORD 0 | 1
 //!     OverlayDisabledExts REG_SZ  ".mobi,.azw" (comma-separated)
+//!     BorderColors      REG_SZ    ".cbz=#00A0FF,.zip=#112233"
+//!     BorderThickness   REG_DWORD 1..8 (percent of the shorter side)
+//!     IconBadge         REG_DWORD 0 | 1
+//!     BadgePosition     REG_SZ    "bottom-left" | ... | "center"
+//!     BadgeScale        REG_DWORD 8..40 (percent of the shorter side)
 //! ```
 //!
 //! `DisabledImageExts` lists the extensions the user turned *off*, by
@@ -41,7 +46,7 @@ use std::sync::OnceLock;
 use winreg::RegKey;
 use winreg::enums::*;
 
-use crate::registry::EXTENSIONS;
+use crate::registry::{EXT_COUNT, EXTENSIONS};
 
 /// How to order image files within an archive before picking the
 /// "first" one for the thumbnail.
@@ -164,6 +169,38 @@ const DISABLED_IMAGE_EXTS_VALUE: &str = "DisabledImageExts";
 /// overlay is switched off for, as a comma-separated list of names.
 const OVERLAY_DISABLED_EXTS_VALUE: &str = "OverlayDisabledExts";
 
+/// Registry value holding per-format border colours, written as
+/// `.cbz=#RRGGBB,.zip=#00A0FF`. A format that is absent keeps the
+/// colour derived from its shell icon.
+const BORDER_COLORS_VALUE: &str = "BorderColors";
+
+/// Registry value holding the border width, as a percentage of the
+/// thumbnail's shorter side.
+const BORDER_THICKNESS_VALUE: &str = "BorderThickness";
+
+/// Registry value turning the program-icon badge on/off.
+const ICON_BADGE_VALUE: &str = "IconBadge";
+
+/// Registry value holding the badge position (`"bottom-left"`, …).
+const BADGE_POSITION_VALUE: &str = "BadgePosition";
+
+/// Border width as a percentage of the shorter side, and the range the
+/// GUI's slider allows.
+pub const DEFAULT_BORDER_THICKNESS: u8 = 4;
+pub const MIN_BORDER_THICKNESS: u8 = 1;
+pub const MAX_BORDER_THICKNESS: u8 = 8;
+
+/// Registry value holding the corner badge's side as a percentage of
+/// the thumbnail's shorter side.
+const BADGE_SCALE_VALUE: &str = "BadgeScale";
+
+/// Badge size as a percentage of the shorter side, and the range the
+/// GUI's slider allows. The renderer further caps the badge at a third
+/// of the shorter side so a large setting cannot cover the cover art.
+pub const DEFAULT_BADGE_SCALE: u8 = 19;
+pub const MIN_BADGE_SCALE: u8 = 8;
+pub const MAX_BADGE_SCALE: u8 = 40;
+
 /// Superseded registry value: a positional bitmask over the image
 /// extension list. Read for migration only, never written.
 const LEGACY_ENABLED_IMAGE_EXTS_VALUE: &str = "EnabledImageExts";
@@ -237,6 +274,58 @@ fn disabled_names_from_mask(names: &[&str], mask: u32) -> String {
     out
 }
 
+/// Parse the [`BORDER_COLORS_VALUE`] string into the per-format array.
+/// Unknown names, malformed colours and non-`#RRGGBB` values are
+/// skipped, leaving that format on the icon-derived default.
+fn parse_border_colors(list: &str) -> [Option<[u8; 3]>; EXT_COUNT] {
+    let mut out = [None; EXT_COUNT];
+    for part in list.split(',') {
+        let Some((name, hex)) = part.split_once('=') else {
+            continue;
+        };
+        let Some(i) = Settings::ext_index(name.trim()) else {
+            continue;
+        };
+        if let Some(rgb) = parse_hex_color(hex.trim()) {
+            out[i] = Some(rgb);
+        }
+    }
+    out
+}
+
+/// `#RRGGBB` or `RRGGBB` → RGB.
+fn parse_hex_color(s: &str) -> Option<[u8; 3]> {
+    let digits = s.strip_prefix('#').unwrap_or(s);
+    if digits.len() != 6 || !digits.is_ascii() {
+        return None;
+    }
+    let value = u32::from_str_radix(digits, 16).ok()?;
+    Some([
+        ((value >> 16) & 0xff) as u8,
+        ((value >> 8) & 0xff) as u8,
+        (value & 0xff) as u8,
+    ])
+}
+
+/// Serialise the overrides back to `.cbz=#RRGGBB,…`. Formats still on
+/// the icon default are omitted, which keeps the value short and makes
+/// "follow the icon" the natural state of a fresh install.
+fn format_border_colors(colors: &[Option<[u8; 3]>; EXT_COUNT]) -> String {
+    let mut out = String::new();
+    for (i, color) in colors.iter().enumerate() {
+        let Some([r, g, b]) = color else {
+            continue;
+        };
+        if !out.is_empty() {
+            out.push(',');
+        }
+        out.push_str(EXTENSIONS[i]);
+        out.push('=');
+        out.push_str(&format!("#{r:02X}{g:02X}{b:02X}"));
+    }
+    out
+}
+
 /// Migrate a legacy positional bitmask to an enabled mask for this
 /// build, resolving each bit to an extension name through
 /// [`LEGACY_IMAGE_EXT_BITS`] so the result does not depend on how
@@ -255,6 +344,65 @@ fn mask_from_legacy_bits(bits: u32) -> u32 {
         }
     }
     mask
+}
+
+/// Where the program-icon badge sits on the thumbnail.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum BadgePosition {
+    TopLeft,
+    TopRight,
+    /// Default: leaves the bottom-right free for badges the shell or
+    /// other shell extensions draw there.
+    #[default]
+    BottomLeft,
+    BottomRight,
+    Center,
+}
+
+impl BadgePosition {
+    fn from_registry_value(s: &str) -> Option<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "top-left" | "topleft" => Some(Self::TopLeft),
+            "top-right" | "topright" => Some(Self::TopRight),
+            "bottom-left" | "bottomleft" => Some(Self::BottomLeft),
+            "bottom-right" | "bottomright" => Some(Self::BottomRight),
+            "center" | "centre" => Some(Self::Center),
+            _ => None,
+        }
+    }
+
+    /// Canonical registry string form.
+    pub fn as_registry_value(self) -> &'static str {
+        match self {
+            Self::TopLeft => "top-left",
+            Self::TopRight => "top-right",
+            Self::BottomLeft => "bottom-left",
+            Self::BottomRight => "bottom-right",
+            Self::Center => "center",
+        }
+    }
+
+    /// Position in the config dropdown.
+    pub fn to_index(self) -> i32 {
+        match self {
+            Self::TopLeft => 0,
+            Self::TopRight => 1,
+            Self::BottomLeft => 2,
+            Self::BottomRight => 3,
+            Self::Center => 4,
+        }
+    }
+
+    /// Inverse of [`to_index`](Self::to_index).
+    pub fn from_index(index: i32) -> Self {
+        match index {
+            0 => Self::TopLeft,
+            1 => Self::TopRight,
+            3 => Self::BottomRight,
+            4 => Self::Center,
+            _ => Self::BottomLeft,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -288,6 +436,21 @@ pub struct Settings {
     /// nothing on by itself. All set by default. In-memory
     /// representation only; the registry stores names.
     pub overlay_exts_mask: u32,
+    /// Per-format border colour override, parallel to [`EXTENSIONS`].
+    /// `None` means "derive it from the format's shell icon" (the
+    /// colour the installed archiver registered); `Some` is the
+    /// user's fixed choice for that format.
+    pub border_colors: [Option<[u8; 3]>; EXT_COUNT],
+    /// Border width as a percentage of the thumbnail's shorter side,
+    /// [`MIN_BORDER_THICKNESS`]..=[`MAX_BORDER_THICKNESS`].
+    pub border_thickness: u8,
+    /// Badge side as a percentage of the thumbnail's shorter side,
+    /// [`MIN_BADGE_SCALE`]..=[`MAX_BADGE_SCALE`].
+    pub badge_scale: u8,
+    /// Draw the associated program's icon in the corner.
+    pub icon_badge: bool,
+    /// Which corner (or the centre) the badge is drawn in.
+    pub badge_position: BadgePosition,
 }
 
 impl Default for Settings {
@@ -299,6 +462,11 @@ impl Default for Settings {
             overlay_border: false,
             overlay_label: false,
             overlay_exts_mask: default_overlay_exts_mask(),
+            border_colors: [None; EXT_COUNT],
+            border_thickness: DEFAULT_BORDER_THICKNESS,
+            badge_scale: DEFAULT_BADGE_SCALE,
+            icon_badge: true,
+            badge_position: BadgePosition::BottomLeft,
         }
     }
 }
@@ -356,8 +524,25 @@ impl Settings {
         if let Ok(v) = key.get_value::<u32, _>("OverlayBorder") {
             out.overlay_border = v != 0;
         }
-        if let Ok(v) = key.get_value::<u32, _>("OverlayLabel") {
-            out.overlay_label = v != 0;
+        // `OverlayLabel` is retired: the corner shows the program icon
+        // now. A stale value from 0.12 is ignored rather than honoured.
+        if let Ok(s) = key.get_value::<String, _>(BORDER_COLORS_VALUE) {
+            out.border_colors = parse_border_colors(&s);
+        }
+        if let Ok(v) = key.get_value::<u32, _>(BORDER_THICKNESS_VALUE) {
+            out.border_thickness =
+                v.clamp(MIN_BORDER_THICKNESS as u32, MAX_BORDER_THICKNESS as u32) as u8;
+        }
+        if let Ok(v) = key.get_value::<u32, _>(BADGE_SCALE_VALUE) {
+            out.badge_scale = v.clamp(MIN_BADGE_SCALE as u32, MAX_BADGE_SCALE as u32) as u8;
+        }
+        if let Ok(v) = key.get_value::<u32, _>(ICON_BADGE_VALUE) {
+            out.icon_badge = v != 0;
+        }
+        if let Ok(s) = key.get_value::<String, _>(BADGE_POSITION_VALUE)
+            && let Some(pos) = BadgePosition::from_registry_value(&s)
+        {
+            out.badge_position = pos;
         }
         if let Ok(s) = key.get_value::<String, _>(OVERLAY_DISABLED_EXTS_VALUE) {
             out.overlay_exts_mask = mask_from_disabled_names(EXTENSIONS, &s);
@@ -380,6 +565,21 @@ impl Settings {
             Some(i) => self.overlay_exts_mask & (1u32 << i) != 0,
             None => true,
         }
+    }
+
+    /// The user's fixed border colour for `ext`, if one was set.
+    /// `None` means the colour should be derived from the format's
+    /// shell icon.
+    pub fn border_color_for(&self, ext: &str) -> Option<[u8; 3]> {
+        EXTENSIONS
+            .iter()
+            .position(|e| e.eq_ignore_ascii_case(ext))
+            .and_then(|i| self.border_colors[i])
+    }
+
+    /// Index of `ext` in [`EXTENSIONS`], if registered.
+    pub fn ext_index(ext: &str) -> Option<usize> {
+        EXTENSIONS.iter().position(|e| e.eq_ignore_ascii_case(ext))
     }
 
     /// Is `name` a candidate image under the current settings?
@@ -442,10 +642,22 @@ impl Settings {
         let _ = key.delete_value(LEGACY_ENABLED_IMAGE_EXTS_VALUE);
         let border: u32 = if self.overlay_border { 1 } else { 0 };
         key.set_value("OverlayBorder", &border)?;
-        let label: u32 = if self.overlay_label { 1 } else { 0 };
-        key.set_value("OverlayLabel", &label)?;
+        // The text label is gone; keep writing 0 so a downgrade to
+        // 0.12 does not resurrect it.
+        key.set_value("OverlayLabel", &0u32)?;
         let overlay_off = disabled_names_from_mask(EXTENSIONS, self.overlay_exts_mask);
         key.set_value(OVERLAY_DISABLED_EXTS_VALUE, &overlay_off)?;
+        key.set_value(
+            BORDER_COLORS_VALUE,
+            &format_border_colors(&self.border_colors),
+        )?;
+        key.set_value(BORDER_THICKNESS_VALUE, &(self.border_thickness as u32))?;
+        key.set_value(ICON_BADGE_VALUE, &(if self.icon_badge { 1u32 } else { 0 }))?;
+        key.set_value(BADGE_SCALE_VALUE, &(self.badge_scale as u32))?;
+        key.set_value(
+            BADGE_POSITION_VALUE,
+            &self.badge_position.as_registry_value(),
+        )?;
         Ok(())
     }
 }
@@ -959,8 +1171,18 @@ mod tests {
             cover_mode: CoverMode::Only,
             enabled_image_exts_mask: 0b1010_1010,
             overlay_border: true,
-            overlay_label: true,
+            overlay_label: false,
             overlay_exts_mask: overlay_mask_without(&[".mobi", ".azw"]),
+            border_colors: {
+                let mut colors = [None; EXT_COUNT];
+                colors[1] = Some([0x00, 0xa0, 0xff]);
+                colors[7] = Some([0x11, 0x22, 0x33]);
+                colors
+            },
+            border_thickness: 6,
+            badge_scale: 27,
+            icon_badge: false,
+            badge_position: BadgePosition::TopRight,
         };
         original
             .save_to_subkey(scratch.path())
@@ -973,12 +1195,29 @@ mod tests {
         assert_eq!(loaded.cover_mode, CoverMode::Only);
         assert_eq!(loaded.enabled_image_exts_mask, expected_mask);
         assert!(loaded.overlay_border, "border overlay round-trips");
-        assert!(loaded.overlay_label, "label overlay round-trips");
         assert_eq!(
             loaded.overlay_exts_mask,
             overlay_mask_without(&[".mobi", ".azw"]),
             "overlay extension choices round-trip"
         );
+        assert_eq!(
+            loaded.border_colors[1],
+            Some([0x00, 0xa0, 0xff]),
+            ".cbz colour round-trips"
+        );
+        assert_eq!(
+            loaded.border_colors[7],
+            Some([0x11, 0x22, 0x33]),
+            ".epub colour round-trips"
+        );
+        assert_eq!(loaded.border_colors[0], None, "unset formats stay on auto");
+        assert_eq!(loaded.border_thickness, 6);
+        assert_eq!(loaded.badge_scale, 27, "badge scale round-trips");
+        assert!(!loaded.icon_badge);
+        assert_eq!(loaded.badge_position, BadgePosition::TopRight);
+        // The retired text label is never resurrected, even when the
+        // caller asks for it.
+        assert!(!loaded.overlay_label);
     }
 
     /// Helper: the overlay mask with exactly `exts` turned off.
@@ -990,6 +1229,18 @@ mod tests {
                 .expect("registered ext");
             mask & !(1u32 << i)
         })
+    }
+
+    #[test]
+    fn badge_scale_is_clamped_to_the_supported_range() {
+        let scratch = ScratchSubkey::new("badgescale");
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        for (stored, expected) in [(0u32, MIN_BADGE_SCALE), (200, MAX_BADGE_SCALE), (27, 27)] {
+            let (key, _) = hkcu.create_subkey(scratch.path()).unwrap();
+            key.set_value(BADGE_SCALE_VALUE, &stored).unwrap();
+            let loaded = Settings::load_from_subkey(scratch.path());
+            assert_eq!(loaded.badge_scale, expected, "stored {stored}");
+        }
     }
 
     #[test]
@@ -1031,9 +1282,12 @@ mod tests {
         let scratch = ScratchSubkey::new("overlaymissing");
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
         let (key, _) = hkcu.create_subkey(scratch.path()).unwrap();
+        key.set_value("OverlayBorder", &1u32).unwrap();
+        // A stale 0.12 value must not bring the retired label back.
         key.set_value("OverlayLabel", &1u32).unwrap();
         let loaded = Settings::load_from_subkey(scratch.path());
-        assert!(loaded.overlay_label);
+        assert!(loaded.overlay_border);
+        assert!(!loaded.overlay_label, "the text label is retired");
         assert_eq!(loaded.overlay_exts_mask, default_overlay_exts_mask());
     }
 
